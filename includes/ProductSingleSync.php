@@ -3,6 +3,7 @@
 namespace WooMS;
 
 use function WooMS\request;
+use WooMS\Helper;
 
 if (!defined('ABSPATH')) {
   exit; // Exit if accessed directly
@@ -249,6 +250,14 @@ class ProductSingleSync
       do_action('wooms_logger', __CLASS__, 'Ошибка: UUID не найден для товара ' . $product_id);
       return false;
     }
+
+    // ---- Очистка дублей через Helper ----
+    $logs = Helper::clean_uuid_bindings($uuid, $product_id);
+    if (!empty($logs)) {
+      do_action('wooms_logger', __CLASS__, implode('; ', $logs));
+    }
+    // Перезагружаем объект продукта, чтобы он видел обновлённые мета-данные
+    $product = wc_get_product($product_id);
 
     $url = 'entity/assortment?filter=id=' . $uuid;
 
