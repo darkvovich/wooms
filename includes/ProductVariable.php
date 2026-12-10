@@ -61,7 +61,7 @@ class ProductVariable {
 				'count' => 0,
 				'query_arg' => [
 					'offset' => 0,
-					'limit' => apply_filters( 'wooms_variant_iteration_size', 30 ),
+					'limit' => apply_filters( 'wooms_variant_iteration_size', 300 ),
 				]
 			];
 
@@ -102,7 +102,7 @@ class ProductVariable {
 			}
 
 			//If no rows, that send 'end' and stop walker
-			if ( isset( $data['rows'] ) && empty( $data['rows'] ) ) {
+			if ( ! isset( $data['rows'] ) || ( isset( $data['rows'] ) && empty( $data['rows'] ) ) ) {
 
 				self::walker_finish();
 				return true;
@@ -179,6 +179,9 @@ class ProductVariable {
 
 		$ms_attributes = [];
 		foreach ( $data_api['characteristics'] as $key => $characteristic ) {
+			if ( in_array( trim( $characteristic['name'] ), [ 'размер', 'Размеры', 'размеры' ], true ) ) {
+				$characteristic['name'] = 'Размер';
+			}
 
 			$attribute_label = $characteristic["name"];
 
@@ -190,6 +193,10 @@ class ProductVariable {
 
 		$values = array();
 		foreach ( $data_api['characteristics'] as $key => $characteristic ) {
+			if ( in_array( trim( $characteristic['name'] ), [ 'размер', 'Размеры', 'размеры' ], true ) ) {
+				$characteristic['name'] = 'Размер';
+			}
+
 			$attribute_label = $characteristic["name"];
 
 			if ( $attribute_taxonomy_id = self::get_attribute_id_by_label( $characteristic['name'] ) ) {
@@ -269,6 +276,7 @@ class ProductVariable {
 
 		$product->save();
 
+		/* мусорный лог
 		do_action(
 			'wooms_logger',
 			__CLASS__,
@@ -278,7 +286,7 @@ class ProductVariable {
 				$product_id
 			),
 			$attributes
-		);
+		); */
 	}
 
 
@@ -299,6 +307,9 @@ class ProductVariable {
 		$attributes = array();
 
 		foreach ( $characteristics as $key => $characteristic ) {
+			if ( in_array( trim( $characteristic['name'] ), [ 'размер', 'Размеры', 'размеры' ], true ) ) {
+				$characteristic['name'] = 'Размер';
+			}
 			$attribute_label = $characteristic["name"];
 			$attribute_slug = sanitize_title( $attribute_label );
 
@@ -395,7 +406,18 @@ class ProductVariable {
 		//добавление атрибутов к основному продукту с пометкой для вариаций
 		self::set_product_attributes_for_variation( $product_id, $row );
 
-		if ( ! $variation_id = self::get_variation_by_wooms_id( $product_id, $row['id'] ) ) {
+		// Ищем вариацию глобально по wooms_id (без ограничения по родителю)
+		$variation_id = self::get_variation_by_wooms_id_global( $row['id'] );
+		if ( $variation_id ) {
+			$variation = wc_get_product( $variation_id );
+			// Если родитель отличается, обновляем его
+			$old_parent_id = $variation->get_parent_id();
+			if ( $old_parent_id != $product_id ) {
+				$variation->set_parent_id( $product_id );
+				$variation->save();
+				Helper::log( sprintf( 'Вариация %d перенесена к новому родителю %d (был %d)', $variation_id, $product_id, $old_parent_id ), __CLASS__ );
+			}
+		} else {
 			$variation_id = self::add_variation( $product_id, $row );
 		}
 
@@ -425,10 +447,20 @@ class ProductVariable {
 			$variation->update_meta_data( 'wooms_session_id', $session_id );
 		}
 
+		// retail crm
+		$variation->update_meta_data( 'wooms_data_api', json_encode( $row, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE ) );
+
 		$variation = apply_filters( 'wooms_variation_save', $variation, $row, $product_id );
 		$variation = apply_filters( 'wooms_variation_update', $variation, $row, $product_id );
 
 		$variation_id = $variation->save();
+
+		// Добавляем отметку времени обновления вариаций для родительского товара
+		if ( ! empty( $product_id ) ) {
+			update_post_meta( $product_id, 'wooms_updated_variations_timestamp', current_time( 'mysql' ) );
+		}
+
+		do_action( 'wooms_logger', __CLASS__, sprintf( 'Вариация %d сохранена, wooms_assortment_sync = %s', $variation_id, $variation->get_meta( 'wooms_assortment_sync' ) ) );
 
 		if(empty(intval($variation_id))){
 			throw new \Error('$variation_id not intager');
@@ -742,6 +774,23 @@ class ProductVariable {
 		if ( $wooms_id ) {
 			echo 'wooms_id: ' . $wooms_id;
 		}
+	}
+
+	/**
+	 * Найти вариацию по мета-ключу wooms_id глобально (у любого родителя)
+	 *
+	 * @param string $wooms_id UUID вариации в МойСклад.
+	 * @return int|false ID вариации или false.
+	 */
+	public static function get_variation_by_wooms_id_global( $wooms_id ) {
+		$posts = get_posts( array(
+			'post_type'      => 'product_variation',
+			'meta_key'       => 'wooms_id',
+			'meta_value'     => $wooms_id,
+			'fields'         => 'ids',
+			'posts_per_page' => 1,
+		) );
+		return ! empty( $posts ) ? (int) $posts[0] : false;
 	}
 }
 
