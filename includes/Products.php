@@ -197,7 +197,7 @@ function add_product( $data_source ) {
 	$product->update_meta_data( 'wooms_updated', $data_source['updated'] );
 
 	if ( isset( $data_source['article'] ) ) {
-		$product->set_sku( $data_source['article'] );
+		$product->set_sku( trim( $data_source['article'] ) );
 	}
 
 	$product_id = $product->save();
@@ -213,17 +213,18 @@ function product_update( array $row, array $data = [] ) {
 
 	$product_id = 0;
 
-	$product_id = Helper::get_product_id_by_uuid( $row['id'] );
+	//$product_id = Helper::get_product_id_by_uuid( $row['id'] );
 
 	if ( ! empty( $row['archived'] ) ) {
 		if ( $product_id ) {
-			wp_delete_post( $product_id );
+			//wp_delete_post( $product_id );
+			update_post_meta( $product_id, 'wooms_is_archived', 1 );
 		}
 		return false;
 	}
 
-	if ( empty( $product_id ) && ! empty( $row['article'] ) ) {
-		$product_id = wc_get_product_id_by_sku( $row['article'] );
+	if ( empty( $product_id ) && ! empty( trim( $row['article'] ) ) ) {
+		$product_id = wc_get_product_id_by_sku( trim( $row['article'] ) );
 	}
 
 	//попытка получить id по другим параметрам
@@ -231,10 +232,10 @@ function product_update( array $row, array $data = [] ) {
 		$product_id = apply_filters( 'wooms_get_product_id', $product_id, $row );
 	}
 
-	//создаем продукт, если не нашли
+	/*создаем продукт, если не нашли
 	if ( empty( intval( $product_id ) ) ) {
 		$product_id = add_product( $row );
-	}
+	}*/
 
 
 	if ( empty( intval( $product_id ) ) ) {
@@ -243,16 +244,27 @@ function product_update( array $row, array $data = [] ) {
 		return false;
 	}
 
-	$product = wc_get_product( $product_id );
-
 	/**
 	 * rename vars
 	 */
 	$data_api = $row;
 
+	// ---- Очистка и установка привязки через Helper ----
+	$new_uuid = $data_api['id'];
+	$logs = Helper::clean_uuid_bindings( $new_uuid, $product_id );
+	if ( ! empty( $logs ) ) {
+		Helper::log( implode( '; ', $logs ), __NAMESPACE__ );
+	}
+	// Перезагружаем объект, чтобы он увидел изменения, сделанные в БД напрямую
+	$product = wc_get_product( $product_id );
 
+	// 2. Применяем фильтр, чтобы преобразовать объект в нужный тип (вариативный/простой)
+	$product = apply_filters( 'wooms_product_update', $product, $row, $data );
+
+	// 3. Теперь устанавливаем все мета-поля и свойства на уже преобразованном объекте
+	$logger_enabled = apply_filters( 'wooms_logger_enable', false );
 	//save data of source
-	if ( apply_filters( 'wooms_logger_enable', false ) ) {
+	if ( $logger_enabled ) {
 		$product->update_meta_data( 'wooms_data_api', json_encode( $data_api, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE ) );
 	} else {
 		$product->delete_meta_data( 'wooms_data_api' );
@@ -265,7 +277,7 @@ function product_update( array $row, array $data = [] ) {
 		$product->update_meta_data( 'wooms_session_id', $session_id );
 	}
 
-	$product->update_meta_data( 'wooms_updated_timestamp', date( "Y-m-d H:i:s" ) );
+	$product->update_meta_data( 'wooms_updated_timestamp', current_time( 'mysql' ) );
 	$product->update_meta_data( 'wooms_updated_from_api', $data_api['updated'] );
 
 	//update title
@@ -300,9 +312,10 @@ function product_update( array $row, array $data = [] ) {
 	}
 
 	//Price Retail 'salePrices'
-	if ( isset( $data_of_source['salePrices'][0]['value'] ) ) {
+	$price = 0;
+	if ( isset( $data_of_source['salePrices'][1]['value'] ) ) { // 0 - цена со скидкой, 1 - цена розница
 
-		$price_source = floatval( $data_of_source['salePrices'][0]['value'] );
+		$price_source = floatval( $data_of_source['salePrices'][1]['value'] );
 
 		$price = floatval( $price_source ) / 100;
 
@@ -310,22 +323,78 @@ function product_update( array $row, array $data = [] ) {
 		$product->set_regular_price( $price );
 	}
 
-	$product->update_meta_data( 'wooms_id', $data_api['id'] );
-	$product->update_meta_data( 'wooms_id_' . $data_api['id'], 1 );
+	// Привязка wooms_id выполняется в clean_uuid_bindings, исторический ключ не пишем
 
 	/**
 	 * reset state product
 	 *
 	 * @issue https://github.com/wpcraft-ru/wooms/issues/302
 	 */
-	$product->set_catalog_visibility( 'visible' );
-	$product->set_status( 'publish' );
+	//$product->set_catalog_visibility( 'visible' );
+	//$product->set_status( 'publish' );
 
-	$product = apply_filters( 'wooms_product_update', $product, $row, $data );
-
+	// Проверка после фильтра
+	$meta_check = $product->get_meta( 'wooms_data_api' );
+	Helper::log( 'После фильтра wooms_product_update: wooms_data_api = ' . ( $meta_check ? 'есть' : 'НЕТ' ), __NAMESPACE__ );
 	$product_id = $product->save();
 
+	// ---- Проверка сохранения wooms_data_api ----
+	$saved_meta = get_post_meta( $product_id, 'wooms_data_api', true );
+	$expected_meta = json_encode( $data_api, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE );
+
+	if ( empty( $saved_meta ) ) {
+		// Поле не сохранилось – критическая ошибка
+		Helper::log_error(
+			sprintf(
+				'ОШИБКА: wooms_data_api не сохранилось для товара %s (ID %d). Данные API: %s',
+				$product->get_title(),
+				$product_id,
+				$expected_meta
+			),
+			__NAMESPACE__
+		);
+	} elseif ( $saved_meta != $expected_meta ) {
+		// Поле сохранилось, но содержимое не совпадает – предупреждение
+		Helper::log(
+			sprintf(
+				'ПРЕДУПРЕЖДЕНИЕ: wooms_data_api для товара %s (ID %d) не совпадает с ожидаемым. Ожидалось: %s, Сохранено: %s',
+				$product->get_title(),
+				$product_id,
+				$expected_meta,
+				$saved_meta
+			),
+			__NAMESPACE__
+		);
+	}
+
 	Helper::log(sprintf( 'Продукт: %s (%s) сохранен', $product->get_title(), $product_id ), __NAMESPACE__);
+
+	// Custom Code for update Filter
+	$get_sale_price = get_post_meta( $product_id, 'wcj_product_calc_sale_price', true );
+	$one_sale_price = (string) ( intval( $get_sale_price ) > 0 && $get_sale_price < $price ) ? $get_sale_price : $price;
+	if ( intval( $one_sale_price ) > 0 ) {
+		if ( isset( $row['meta']['href'] ) && ! empty( $row['meta']['href'] ) ) {
+			$msProdUrl = $row['meta']['href'];
+			$updData['salePrices'] = [
+				[
+					'value'     => intval( $one_sale_price . '00' ),
+					'priceType' => [
+						'meta' => [
+							'href'      => 'https://api.moysklad.ru/api/remap/1.2/context/companysettings/pricetype/1d41ce91-b5dc-11ee-0a80-067300222f95', // Цена со скидкой
+							'type'      => 'pricetype',
+							'mediaType' => 'application\/json',
+						],
+					],
+				],
+			];
+			$doUpd2 = request( $msProdUrl, $updData, 'PUT' );
+			if ( ! ( $doUpd2 && isset( $doUpd2['id'] ) ) ) {
+				file_put_contents( WP_CONTENT_DIR . '/woo_upd_one_err.log', print_r( [ $product_id, $msProdUrl, $doUpd2 ], true ) . PHP_EOL, FILE_APPEND );
+			}
+		} else {
+			file_put_contents( WP_CONTENT_DIR . '/wooms_nourl.log', print_r( [ $product_id, $data_of_source ], true ) . PHP_EOL, FILE_APPEND );
+		}
+	}
 
 	return $product_id;
 
@@ -519,8 +588,10 @@ function display_metabox_for_product() {
 	$box_data = '';
 	$data_id = get_post_meta( $post->ID, 'wooms_id', true );
 	$data_meta = get_post_meta( $post->ID, 'wooms_meta', true );
-	$data_updated = get_post_meta( $post->ID, 'wooms_updated', true );
+	$data_updated = get_post_meta( $post->ID, 'wooms_updated_from_api', true );
 	$wooms_updated_timestamp = get_post_meta( $post->ID, 'wooms_updated_timestamp', true );
+	$wooms_updated_vars_timestamp = get_post_meta( $post->ID, 'wooms_updated_variations_timestamp', true );
+	$wooms_updated_stocks_timestamp = get_post_meta( $post->ID, 'wooms_updated_stocks_timestamp', true );
 	if ( $data_id ) {
 		printf( '<div>ID товара в МойСклад: <div><strong>%s</strong></div></div>', $data_id );
 	} else {
@@ -536,7 +607,14 @@ function display_metabox_for_product() {
 	}
 
 	if ( $wooms_updated_timestamp ) {
-		printf( '<div>Дата последнего обновления из API МойСклад: <strong>%s</strong></div>', $wooms_updated_timestamp );
+		printf( '<div>Дата последнего обновления основного товара из API МойСклад: <strong>%s</strong></div>', $wooms_updated_timestamp );
+	}
+
+	if ( $wooms_updated_vars_timestamp ) {
+		printf( '<div>Дата последнего обновления <u>вариаций</u> из API МойСклад: <strong>%s</strong></div>', $wooms_updated_vars_timestamp );
+	}
+	if ( $wooms_updated_stocks_timestamp ) {
+		printf( '<div>Дата последнего обновления <u>остатков</u> из API МойСклад: <strong>%s</strong></div>', $wooms_updated_stocks_timestamp );
 	}
 
 	do_action( 'wooms_display_product_metabox', $post->ID );

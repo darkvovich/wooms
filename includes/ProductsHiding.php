@@ -44,9 +44,12 @@ function walker($state = [])
     $product = wc_get_product($product_id);
     $ids[] = $product_id;
 
-    $product->set_status('draft');
+    //$product->set_status('draft');
+    if ( $product->get_type() == 'variable' ) {
+      $product->set_manage_stock( true );
+    }
 
-    $product->set_catalog_visibility('hidden');
+    //$product->set_catalog_visibility('hidden');
     $product->save();
 
 	Helper::log(sprintf('Скрытие продукта: %s', $product_id), __NAMESPACE__);
