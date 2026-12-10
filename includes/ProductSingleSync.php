@@ -156,6 +156,9 @@ class ProductSingleSync
       $product->delete_meta_data('wooms_need_update_variations');
       $product->save();
 
+      // Очередь вариаций исчерпана - проталкиваем товар в батч остатков
+      \WooMS\ProductStocks::push_to_stock_queue($product_id);
+
       return true;
     }
 
@@ -275,6 +278,9 @@ class ProductSingleSync
     $row = $data['rows'][0];
 
     do_action('wooms_product_data_item', $row);
+
+    // Проталкиваем товар и его вариации в ближайший батч обновления остатков
+    \WooMS\ProductStocks::push_to_stock_queue($product_id);
 
     if (empty($row['variantsCount'])) {
       return false;
