@@ -32,7 +32,8 @@ class SalePrices
 
 
     if (empty($price_name)) {
-      $product->set_sale_price('');
+      // Отключено: сохраняем стандартную sale_price на сайте, если тип цены распродажи не задан
+      // $product->set_sale_price('');
       return $product;
     }
 

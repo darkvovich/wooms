@@ -369,7 +369,8 @@ function product_update( array $row, array $data = [] ) {
 
 	Helper::log(sprintf( 'Продукт: %s (%s) сохранен', $product->get_title(), $product_id ), __NAMESPACE__);
 
-	// Custom Code for update Filter
+	// Custom Code for update Filter (отключено: отправка цены со скидкой в МойСклад не используется)
+	/*
 	$get_sale_price = get_post_meta( $product_id, 'wcj_product_calc_sale_price', true );
 	$one_sale_price = (string) ( intval( $get_sale_price ) > 0 && $get_sale_price < $price ) ? $get_sale_price : $price;
 	if ( intval( $one_sale_price ) > 0 ) {
@@ -395,6 +396,7 @@ function product_update( array $row, array $data = [] ) {
 			file_put_contents( WP_CONTENT_DIR . '/wooms_nourl.log', print_r( [ $product_id, $data_of_source ], true ) . PHP_EOL, FILE_APPEND );
 		}
 	}
+	*/
 
 	return $product_id;
 
